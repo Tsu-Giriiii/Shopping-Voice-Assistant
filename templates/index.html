@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Voice Shopping Assistant</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>🛒 Voice Shopping Assistant</h1>
+      <select id="langSelect">
+        <option value="en">English</option>
+        <option value="es">Español</option>
+        <option value="hi">हिन्दी</option>
+      </select>
+    </header>
+
+    <main>
+      <section class="mic-section">
+        <button id="micBtn" class="mic-btn">🎤 Tap to Speak</button>
+        <p id="status" class="status">Press the mic and say something like "Add milk" or "I need 2 apples"</p>
+        <p id="transcript" class="transcript"></p>
+        <div id="loading" class="loading hidden">Processing…</div>
+      </section>
+
+      <section class="suggestions" id="suggestionsSection">
+        <h2>Smart Suggestions</h2>
+        <div id="suggestionsList" class="suggestion-chips"></div>
+      </section>
+
+      <section class="list-section">
+        <div class="list-header">
+          <h2>Your Shopping List</h2>
+          <button id="clearBtn" class="clear-btn">Clear all</button>
+        </div>
+        <div id="shoppingList" class="shopping-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
