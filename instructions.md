@@ -3,7 +3,23 @@
 A quick walkthrough for running the app and a cheat-sheet of everything you
 can say to it. For architecture/design notes, see `README.md`.
 
+---
+
 ## 1. Setup
+
+### 🌐 Live Deployment
+
+The application has been **successfully deployed on Render.com** and is available online:
+
+**[https://shopping-voice-assistant.onrender.com/](https://shopping-voice-assistant.onrender.com/)**
+
+You can use the deployed version directly without installing anything locally. Since
+the application is served over HTTPS, browser microphone access is supported for
+voice commands.
+
+### 💻 Run Locally
+
+If you want to run the application locally for development or testing:
 
 ```bash
 python3 -m venv venv
@@ -20,6 +36,8 @@ deployment steps in `README.md`).
 Pick your language (English / Español / हिन्दी) from the dropdown in the
 top right before speaking — it controls both what the browser listens for
 and which trigger-word set the backend uses to parse your command.
+
+---
 
 ## 2. Voice command cheat-sheet
 
@@ -84,6 +102,8 @@ also read the list aloud.
 | "Empty my list"              | Same as above |
 | **Clear all** button         | Same as above, no voice needed |
 
+---
+
 ## 3. How quantities/units are priced
 
 Say the amount the way you'd actually buy it — the app converts it to the
@@ -96,6 +116,8 @@ catalog's pricing unit under the hood:
 Fractions like "half" and "quarter" are understood, as are plain decimals
 ("0.5 kg"). See the pricing table in `README.md` for worked examples.
 
+---
+
 ## 4. Multilingual notes
 
 Item names spoken in Hindi or Spanish (दूध, सेब, leche, manzana, …) are
@@ -103,6 +125,8 @@ normalized to a single English name on the list. Intent trigger words
 (add/remove/search/update/list/clear/print) are matched per-language in
 `data.py`'s `LANGUAGE_KEYWORDS` — extend that dict to add more languages or
 phrasings.
+
+---
 
 ## 5. Troubleshooting
 

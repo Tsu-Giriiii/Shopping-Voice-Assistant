@@ -1,9 +1,23 @@
 # 🛒 Voice Command Shopping Assistant
 
-A voice-controlled shopping list manager with smart, rule-based suggestions,
-unit-aware pricing, and one-tap PDF export. Built with a Python/Flask
-backend and a vanilla JS frontend using the browser's native Web Speech API
-for speech-to-text (no paid APIs, no API keys required).
+> ## 🚀 **Live Deployment**
+>
+> **[Try the Voice Command Shopping Assistant →](https://shopping-voice-assistant.onrender.com/)**
+>
+> **Successfully deployed on Render.com with a public HTTPS URL.**
+> The live deployment supports browser-based microphone access and all core voice-command functionality.
+
+## 📌 Project Overview
+
+The **Voice Command Shopping Assistant** is a web-based, voice-controlled shopping list manager designed to make grocery-list management faster and more natural. The application combines a **Python/Flask backend** with a **vanilla JavaScript frontend** and uses the browser's native **Web Speech API** for speech-to-text, allowing users to interact with their shopping list through natural voice commands without requiring paid APIs, API keys, or external AI services.
+
+The assistant supports commands for adding, removing, updating, searching, reading, and clearing shopping-list items. Its rule-based NLP pipeline identifies user intent, extracts quantities and units, and resolves spoken item names against a curated product catalog. The catalog also provides **multilingual support for English, Hindi, and Spanish**, with language-specific commands and synonyms normalized to canonical product names.
+
+A key feature is **unit- and fraction-aware pricing**, allowing commands such as “500 ml milk,” “half a kg of apples,” or “4 bananas” to produce appropriately scaled prices. The system also provides **purchase-history and seasonal suggestions**, substitute recommendations, product and price-filter searches, categorized lists, voice read-aloud, and **PDF export with estimated totals**.
+
+The application uses lightweight JSON persistence, making it simple to run and demonstrate while keeping the architecture easy to understand and extend. It is also fully deployed on **Render.com**, providing a publicly accessible HTTPS version of the project.
+
+---
 
 ## Features
 
@@ -32,6 +46,8 @@ for speech-to-text (no paid APIs, no API keys required).
   button wipes the list in one go.
 - **Dark, low-glare UI** — mobile-first, easy on the eyes for evening use.
 
+---
+
 ## Project structure
 
 ```
@@ -46,6 +62,8 @@ Procfile        For Render/Railway/Heroku-style deployment
 instructions.md Voice command cheat-sheet and setup walkthrough
 ```
 
+---
+
 ## Run locally
 
 ```bash
@@ -59,17 +77,32 @@ Open `http://localhost:5000` in **Chrome** (best Web Speech API support).
 Microphone permission is required — voice recognition needs HTTPS or
 `localhost`, so it works locally out of the box.
 
-## Deploy (free tier — Render.com)
+---
 
-1. Push this repo to GitHub (see steps below).
-2. Go to [render.com](https://render.com) → New → Web Service → connect
-   your GitHub repo.
-3. Settings:
+## 🚀 Deployment — Render.com
+
+The application has been **successfully deployed on Render.com** and is publicly accessible through a secure HTTPS URL.
+
+### 🌐 Live Application
+
+**[https://shopping-voice-assistant.onrender.com/](https://shopping-voice-assistant.onrender.com/)**
+
+The live deployment is fully functional and supports browser-based microphone access. HTTPS is important because the browser's Web Speech API requires a secure context for microphone access when the application is hosted remotely.
+
+---
+
+### Deploying Your Own Instance
+
+1. Push this repository to GitHub.
+2. Go to [Render.com](https://render.com/) and select **New → Web Service**.
+3. Connect your GitHub repository.
+4. Configure the service with:
    - **Build command:** `pip install -r requirements.txt`
    - **Start command:** `gunicorn app:app`
    - **Instance type:** Free
-4. Deploy. Render gives you a public HTTPS URL (required for microphone
-   access in the browser on non-localhost domains).
+5. Click **Deploy**.
+
+Render will build the application and provide a public HTTPS URL once deployment is complete.
 
 ## Push to GitHub
 
@@ -81,7 +114,10 @@ git commit -m "Voice command shopping assistant"
 git branch -M main
 git remote add origin https://github.com/<your-username>/<repo-name>.git
 git push -u origin main
+
 ```
+
+---
 
 ## How unit-aware pricing works
 
@@ -110,6 +146,8 @@ convertible measure (e.g. a "pack" of chips), pricing falls back to the
 original behavior: quantity × price. You never have to buy a full kg/liter
 of something just because that's how the catalog prices it.
 
+---
+
 ## v3 update: unit-aware pricing, PDF export, clear command, dark UI
 
 - **Fractional/alternate units** — "500 ml", "half a liter", "200 g",
@@ -127,6 +165,8 @@ of something just because that's how the catalog prices it.
 - **Dark theme** — the UI was rebuilt around a low-glare dark palette
   (soft sage-green accents, warm off-white text) instead of the previous
   bright-white theme.
+
+---
 
 ## v2 update: product catalog + safety, quantity updates, real search
 
@@ -151,6 +191,9 @@ of something just because that's how the catalog prices it.
   leche, सेब, manzana, etc.) resolve to one canonical English name via the
   catalog's `synonyms` list, so the list always displays in English no
   matter which language you spoke the command in.
+
+
+---
 
 ## Known limitations / next steps
 
