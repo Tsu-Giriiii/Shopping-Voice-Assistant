@@ -81,8 +81,14 @@ def resolve_item(raw_text: str):
 def _detect_intent(text: str, lang: str):
     keywords = LANGUAGE_KEYWORDS.get(lang, LANGUAGE_KEYWORDS["en"])
     text_lower = text.lower()
-    for intent in ("remove", "search", "update", "add"):
-        for kw in keywords.get(intent, []):
+    # "list" is checked early since its trigger phrases ("show my list",
+    # "read my list", ...) are specific multi-word phrases that should win
+    # over more generic single-word intents.
+    for intent in ("remove", "list", "search", "update", "add"):
+        # Prefer longer/more specific trigger phrases first so e.g.
+        # "show my list" (list) doesn't get shadowed by a shorter
+        # coincidental match.
+        for kw in sorted(keywords.get(intent, []), key=len, reverse=True):
             if kw in text_lower:
                 return intent, kw
     return "add", None
@@ -125,6 +131,11 @@ def _extract_price_filter(text: str):
 
 
 def _extract_brand(text: str):
+    """
+    Looks for a known brand name anywhere in the utterance, e.g.
+    "add amul milk" -> "Amul". Brands are now a {brand: price} dict per
+    catalog item rather than a flat list, so we scan the keys.
+    """
     text_lower = text.lower()
     for canonical, info in PRODUCT_CATALOG.items():
         for brand in info["brands"]:
@@ -163,7 +174,7 @@ def parse_command(text: str, lang: str = "en") -> dict:
     Main entry point.
     Returns a dict:
       {
-        "intent": "add" | "remove" | "search" | "update",
+        "intent": "add" | "remove" | "search" | "update" | "list",
         "item_text": str,          # cleaned free-form text (pre-resolution)
         "resolved_item": str|None, # canonical catalog name, if matched
         "matched": bool,

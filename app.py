@@ -14,7 +14,10 @@ from flask import Flask, request, jsonify, render_template
 
 import storage
 from nlp import parse_command
-from data import categorize, get_substitutes, SEASONAL_ITEMS, LANGUAGE_KEYWORDS, PRODUCT_CATALOG
+from data import (
+    categorize, get_substitutes, get_price, get_brands,
+    SEASONAL_ITEMS, LANGUAGE_KEYWORDS, PRODUCT_CATALOG,
+)
 
 app = Flask(__name__)
 
@@ -65,7 +68,9 @@ def command():
 
         name = parsed["resolved_item"]
         category = categorize(name)
-        item = storage.add_item(name, category, parsed["quantity"], parsed["unit"])
+        brand = parsed["brand"]
+        price = get_price(name, brand)
+        item = storage.add_item(name, category, parsed["quantity"], parsed["unit"], brand, price)
         response["action"] = "added"
         response["item"] = item
         subs = get_substitutes(name)
@@ -117,19 +122,53 @@ def command():
             info = PRODUCT_CATALOG[name]
             if parsed["brand"] and parsed["brand"] not in info["brands"]:
                 continue
+
+            # Price filter: if a brand was named, check that brand's price;
+            # otherwise match if ANY brand (or the base price, for
+            # unbranded items like produce) satisfies the filter.
+            candidate_prices = (
+                [info["brands"][parsed["brand"]]] if parsed["brand"]
+                else (list(info["brands"].values()) or [info["base_price"]])
+            )
             if parsed["price_filter"]:
                 pf = parsed["price_filter"]
-                if pf["op"] == "lt" and not info["price"] < pf["value"]:
+                if pf["op"] == "lt" and not any(p < pf["value"] for p in candidate_prices):
                     continue
-                if pf["op"] == "gt" and not info["price"] > pf["value"]:
+                if pf["op"] == "gt" and not any(p > pf["value"] for p in candidate_prices):
                     continue
+
             results.append({
-                "name": name, "category": info["category"], "price": info["price"],
-                "unit": info["unit"], "brands": info["brands"],
+                "name": name,
+                "category": info["category"],
+                "unit": info["unit"],
+                "base_price": info["base_price"],
+                "brands": info["brands"],  # {brand: price}
             })
 
         response["action"] = "search_results"
         response["results"] = results
+
+    # --- LIST (read the current list back) --------------------------------
+    elif intent == "list":
+        current = storage.get_list()
+        response["action"] = "list_result"
+        response["items"] = current
+        if not current:
+            response["message"] = "Your shopping list is empty."
+        else:
+            parts = []
+            total = 0
+            for it in current:
+                unit = f" {it['unit']}" if it.get("unit") else ""
+                brand = f" {it['brand']}" if it.get("brand") else ""
+                parts.append(f"{it['quantity']}{unit}{brand} {it['name']}".strip())
+                if it.get("subtotal"):
+                    total += it["subtotal"]
+            count_word = "item" if len(current) == 1 else "items"
+            message = f"You have {len(current)} {count_word} on your list: " + ", ".join(parts) + "."
+            if total:
+                message += f" Estimated total: ₹{round(total, 2)}."
+            response["message"] = message
 
     return jsonify(response)
 

@@ -7,6 +7,7 @@ const suggestionsEl = document.getElementById('suggestionsList');
 const langSelect = document.getElementById('langSelect');
 const clearBtn = document.getElementById('clearBtn');
 const searchResultsEl = document.getElementById('searchResults');
+const readListBtn = document.getElementById('readListBtn');
 
 const LANG_CODES = { en: 'en-US', es: 'es-ES', hi: 'hi-IN' };
 
@@ -54,6 +55,21 @@ clearBtn.addEventListener('click', async () => {
   loadList();
 });
 
+// "Read my list" button -- does the exact same thing the "show my list" /
+// "read my list" voice command does (both go through /api/command with the
+// "list" intent), then speaks the result aloud if the browser supports it.
+readListBtn.addEventListener('click', () => {
+  sendCommand('read my list');
+});
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = LANG_CODES[langSelect.value] || 'en-US';
+  window.speechSynthesis.speak(utter);
+}
+
 async function sendCommand(text) {
   loadingEl.classList.remove('hidden');
   statusEl.textContent = '';
@@ -80,11 +96,16 @@ function handleCommandResult(data) {
 
   if (data.action === 'added') {
     const unit = data.item.unit ? ` ${data.item.unit}` : '';
-    statusEl.textContent = `Added "${data.item.name}" (x${data.item.quantity}${unit}) to ${data.item.category}.`;
+    const brand = data.item.brand ? ` ${data.item.brand}` : '';
+    const price = data.item.price != null ? ` — ₹${data.item.price}/${data.item.unit || 'unit'}` : '';
+    statusEl.textContent = `Added "${data.item.name}"${brand} (x${data.item.quantity}${unit}) to ${data.item.category}.${price}`;
     if (data.substitute_suggestion) {
       const opts = data.substitute_suggestion.options.join(', ');
       statusEl.textContent += ` Tip: substitutes available — ${opts}.`;
     }
+  } else if (data.action === 'list_result') {
+    statusEl.textContent = data.message;
+    speak(data.message);
   } else if (data.action === 'updated') {
     const unit = data.item.unit ? ` ${data.item.unit}` : '';
     statusEl.textContent = `Updated "${data.item.name}" to x${data.item.quantity}${unit}.`;
@@ -109,16 +130,36 @@ function handleCommandResult(data) {
 }
 
 function renderSearchResults(results) {
-  searchResultsEl.innerHTML = results.map(r => `
-    <div class="search-result-card" data-item="${r.name}">
-      <div class="sr-name">${r.name} <span class="sr-price">₹${r.price}/${r.unit}</span></div>
-      <div class="sr-brands">${r.brands.length ? r.brands.join(', ') : 'Generic'}</div>
-      <button class="sr-add-btn" data-item="${r.name}">+ Add to list</button>
-    </div>
-  `).join('');
+  searchResultsEl.innerHTML = results.map(r => {
+    const brandEntries = Object.entries(r.brands || {});
+    const brandRows = brandEntries.length
+      ? brandEntries.map(([brand, price]) => `
+          <div class="sr-brand-row">
+            <span>${brand}</span>
+            <span class="sr-price">₹${price}/${r.unit}</span>
+            <button class="sr-add-btn" data-item="${r.name}" data-brand="${brand}">+ Add</button>
+          </div>
+        `).join('')
+      : `
+          <div class="sr-brand-row">
+            <span>Generic</span>
+            <span class="sr-price">₹${r.base_price}/${r.unit}</span>
+            <button class="sr-add-btn" data-item="${r.name}">+ Add</button>
+          </div>
+        `;
+    return `
+      <div class="search-result-card" data-item="${r.name}">
+        <div class="sr-name">${r.name} <span class="sr-category">${r.category}</span></div>
+        ${brandRows}
+      </div>
+    `;
+  }).join('');
 
   document.querySelectorAll('.sr-add-btn').forEach(btn => {
-    btn.addEventListener('click', () => sendCommand(`add ${btn.dataset.item}`));
+    btn.addEventListener('click', () => {
+      const brand = btn.dataset.brand;
+      sendCommand(brand ? `add ${brand} ${btn.dataset.item}` : `add ${btn.dataset.item}`);
+    });
   });
 }
 
@@ -145,12 +186,20 @@ function renderList(items) {
       <div class="category-title">${category}</div>
       ${catItems.map(it => `
         <div class="item-row">
-          <span class="item-name">${it.name}</span>
-          <span class="item-qty">x${it.quantity}${it.unit ? ' ' + it.unit : ''}</span>
+          <span class="item-name">${it.name}${it.brand ? ` <span class="item-brand">(${it.brand})</span>` : ''}</span>
+          <span class="item-qty">
+            x${it.quantity}${it.unit ? ' ' + it.unit : ''}
+            ${it.subtotal != null ? `<span class="item-price">₹${it.subtotal}</span>` : ''}
+          </span>
         </div>
       `).join('')}
     </div>
   `).join('');
+
+  const total = items.reduce((sum, it) => sum + (it.subtotal || 0), 0);
+  if (total > 0) {
+    listEl.innerHTML += `<div class="list-total">Estimated total: ₹${total.toFixed(2)}</div>`;
+  }
 }
 
 async function loadSuggestions() {

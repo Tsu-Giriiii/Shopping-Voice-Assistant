@@ -20,7 +20,7 @@
     <main>
       <section class="mic-section">
         <button id="micBtn" class="mic-btn">🎤 Tap to Speak</button>
-        <p id="status" class="status">Press the mic and say something like "Add milk" or "I need 2 apples"</p>
+        <p id="status" class="status">Press the mic and say something like "Add Amul milk", "I need 2 apples", or "What's on my list?"</p>
         <p id="transcript" class="transcript"></p>
         <div id="loading" class="loading hidden">Processing…</div>
         <div id="searchResults" class="search-results"></div>
@@ -34,7 +34,10 @@
       <section class="list-section">
         <div class="list-header">
           <h2>Your Shopping List</h2>
-          <button id="clearBtn" class="clear-btn">Clear all</button>
+          <div class="list-header-actions">
+            <button id="readListBtn" class="read-list-btn">🔊 Read my list</button>
+            <button id="clearBtn" class="clear-btn">Clear all</button>
+          </div>
         </div>
         <div id="shoppingList" class="shopping-list"></div>
       </section>
