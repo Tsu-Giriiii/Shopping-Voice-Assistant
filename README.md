@@ -92,14 +92,44 @@ transcription in that language.
 The frontend is a single mobile-first page: tap-to-speak, live transcript,
 categorized list view, and tappable suggestion chips.
 
+## v2 update: product catalog + safety, quantity updates, real search
+
+- **Closed-vocabulary safety.** Items are now matched against a curated
+  `PRODUCT_CATALOG` in `data.py` (exact synonym match, then a conservative
+  `difflib` fuzzy match). Anything that doesn't resolve — "add 2 women",
+  gibberish, typos beyond the fuzzy threshold — is rejected outright rather
+  than silently added under a fallback "Other" category. This is a
+  deliberate design choice: a shopping list should only ever contain
+  actual products.
+- **Quantity updates.** "Increase milk to 3 liters" resolves the named
+  item and sets its quantity/unit directly. "Actually make it three" uses
+  no item name at all — it resolves to whichever item was most recently
+  touched (tracked via `last_item` in `storage.py`), the same way a human
+  assistant would interpret "it" in context.
+- **Real catalog search.** "Find toothpaste under 500 Rs" and "Find
+  Colgate toothpaste" now search the product catalog (not just your
+  current list) and return matching products with demo price/brand data,
+  which you can tap to add. Currency parsing accepts `$`, `₹`, `Rs`, and
+  "rupees".
+- **True multilingual normalization.** Hindi and Spanish item words (दूध,
+  leche, सेब, manzana, etc.) resolve to one canonical English name via the
+  catalog's `synonyms` list, so the list always displays in English no
+  matter which language you spoke the command in.
+
 ## Known limitations / next steps
 
-- NLP is rule-based, not a trained model — great for demo reliability and
-  the 8-hour scope, but a fine-tuned intent classifier (or an LLM call)
-  would generalize to phrasings not covered by the keyword lists.
-- Multilingual coverage is currently EN/ES/HI trigger words; more languages
-  can be added by extending `LANGUAGE_KEYWORDS` in `data.py`.
+- NLP is still rule-based + catalog-matching rather than a trained model —
+  this was a deliberate trade-off: it's free, has zero added dependencies
+  (fuzzy matching uses Python's stdlib `difflib`), and gives a hard safety
+  guarantee (closed vocabulary) that a general-purpose classifier or LLM
+  call would need extra guardrails to replicate. The trade-off is coverage:
+  novel phrasings or items entirely outside the ~45-item catalog won't
+  resolve. Extending the catalog in `data.py` is the main lever for growth.
+- Multilingual coverage is EN/ES/HI, both for intent trigger words and for
+  item-name synonyms; more languages/items can be added by extending
+  `LANGUAGE_KEYWORDS` and `PRODUCT_CATALOG` in `data.py`.
 - Persistence is a JSON file — fine for a single-user demo; swap for
-  SQLite/Postgres for multi-user use.
-- "Price range" filtering on real product prices is stubbed since there's
-  no real product catalog/pricing API wired in for the assessment.
+  SQLite/Postgres for multi-user use. "Last item" pronoun resolution is
+  also global (not per-session), which is fine for a single-user demo but
+  would need session scoping for multiple concurrent users.
+- Prices in the catalog are illustrative demo data, not a live pricing feed.

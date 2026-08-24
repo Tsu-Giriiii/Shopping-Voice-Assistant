@@ -1,16 +1,28 @@
 """
 Rule-based NLP for parsing free-form voice-transcribed shopping commands.
 
-Why rule-based instead of a trained model or LLM API?
-- Zero cost, zero latency, zero API keys / rate limits -> reliable for a demo.
-- Shopping commands follow fairly predictable patterns, so regex + keyword
-  matching gets very good coverage for this domain in the time budget.
-- Easy to explain and extend (documented in README).
+v2 changes:
+  - Item names are now resolved against the PRODUCT_CATALOG (exact synonym
+    match, then fuzzy match via difflib). Anything that doesn't resolve is
+    reported as unrecognized instead of silently being added as "Other" --
+    this is what stops things like "add 2 women" from ending up on the list.
+  - New "update" intent: "increase milk to 3", "actually make it three".
+    Supports a pronoun ("it") that resolves to the last item touched.
+  - Price filter now accepts $, Rs./Rs, ₹, and "rupees"/"dollars".
+  - Brand extraction: checks catalog brand lists against the utterance.
 
-This module exports one function: parse_command(text, lang="en") -> dict
+Why still rule-based rather than a trained/LLM model? The catalog + fuzzy
+matching approach gives us a closed, auditable vocabulary -- which is
+exactly the safety property we want (reject non-grocery items), is free,
+needs no API key, and runs with zero added dependencies (difflib is
+stdlib). A trained intent classifier would generalize better to novel
+phrasing, but would also need to be constrained to the same catalog to get
+the same safety guarantee, so the catalog is the load-bearing piece either
+way.
 """
 import re
-from data import LANGUAGE_KEYWORDS
+import difflib
+from data import LANGUAGE_KEYWORDS, PRODUCT_CATALOG, SYNONYM_LOOKUP
 
 WORD_NUMBERS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
@@ -21,67 +33,129 @@ FILLER_WORDS = {
     "please", "to", "my", "list", "the", "some", "of", "on", "for", "me",
     "bottles", "bottle", "cans", "can", "bags", "bag", "boxes", "box",
     "from", "under", "over", "below", "above", "less", "than", "more",
-    "dollars", "dollar",
+    "dollars", "dollar", "rupees", "rupee", "rs", "actually", "it",
 }
+
+UNIT_WORDS = {"liter", "liters", "litre", "litres", "kg", "kilogram",
+              "kilograms", "gram", "grams", "g", "piece", "pieces", "unit", "units"}
+
+ALL_SYNONYMS = list(SYNONYM_LOOKUP.keys())
+
+
+def resolve_item(raw_text: str):
+    """
+    Try to map free-form text to a canonical catalog item.
+    Returns (canonical_name, matched: bool).
+    Exact synonym match first, then fuzzy match with a conservative cutoff
+    so we don't accidentally accept unrelated words.
+    """
+    text = raw_text.lower().strip()
+    if not text:
+        return None, False
+
+    if text in SYNONYM_LOOKUP:
+        return SYNONYM_LOOKUP[text], True
+
+    # try each token combination (helps with e.g. "organic apples" -> "apple")
+    tokens = text.split()
+    for n in range(len(tokens), 0, -1):
+        for i in range(len(tokens) - n + 1):
+            phrase = " ".join(tokens[i:i + n])
+            if phrase in SYNONYM_LOOKUP:
+                return SYNONYM_LOOKUP[phrase], True
+
+    # fuzzy fallback -- catches minor mis-transcriptions ("tooth paste")
+    close = difflib.get_close_matches(text, ALL_SYNONYMS, n=1, cutoff=0.8)
+    if close:
+        return SYNONYM_LOOKUP[close[0]], True
+
+    # fuzzy match against individual tokens too (helps multi-word utterances)
+    for tok in tokens:
+        close = difflib.get_close_matches(tok, ALL_SYNONYMS, n=1, cutoff=0.85)
+        if close:
+            return SYNONYM_LOOKUP[close[0]], True
+
+    return None, False
 
 
 def _detect_intent(text: str, lang: str):
     keywords = LANGUAGE_KEYWORDS.get(lang, LANGUAGE_KEYWORDS["en"])
     text_lower = text.lower()
-    for intent in ("remove", "search", "add"):  # check remove/search before add
-        for kw in keywords[intent]:
+    for intent in ("remove", "search", "update", "add"):
+        for kw in keywords.get(intent, []):
             if kw in text_lower:
                 return intent, kw
-    return "add", None  # default: assume they're adding something
+    return "add", None
 
 
 def _extract_quantity(text: str):
-    """Returns (quantity:int, text_without_quantity:str)"""
+    """Returns (quantity:int, unit:str|None, text_without_quantity:str)"""
     m = re.search(r"\b(\d+)\b", text)
     if m:
         qty = int(m.group(1))
-        cleaned = text[:m.start()] + text[m.end():]
-        return qty, cleaned
-    for word, val in WORD_NUMBERS.items():
-        m = re.search(rf"\b{word}\b", text, re.IGNORECASE)
-        if m:
-            cleaned = text[:m.start()] + text[m.end():]
-            return val, cleaned
-    return 1, text
+        rest = text[:m.start()] + text[m.end():]
+    else:
+        qty, rest = None, text
+        for word, val in WORD_NUMBERS.items():
+            wm = re.search(rf"\b{word}\b", text, re.IGNORECASE)
+            if wm:
+                qty = val
+                rest = text[:wm.start()] + text[wm.end():]
+                break
+
+    unit = None
+    um = re.search(r"\b(" + "|".join(UNIT_WORDS) + r")\b", rest, re.IGNORECASE)
+    if um:
+        unit = um.group(1).lower()
+        rest = rest[:um.start()] + rest[um.end():]
+
+    return (qty if qty is not None else 1), unit, rest
 
 
 def _extract_price_filter(text: str):
-    """Detect 'under $5' / 'less than 5 dollars' / 'over $10' style filters."""
-    m = re.search(r"(under|below|less than)\s*\$?(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+    """Detect 'under $5' / 'under 500 rs' / 'over ₹100' style filters."""
+    currency = r"(?:\$|₹|rs\.?|rupees?|dollars?)"
+    m = re.search(rf"(under|below|less than)\s*{currency}?\s*(\d+(?:\.\d+)?)\s*{currency}?", text, re.IGNORECASE)
     if m:
         return {"op": "lt", "value": float(m.group(2))}
-    m = re.search(r"(over|above|more than)\s*\$?(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+    m = re.search(rf"(over|above|more than)\s*{currency}?\s*(\d+(?:\.\d+)?)\s*{currency}?", text, re.IGNORECASE)
     if m:
         return {"op": "gt", "value": float(m.group(2))}
     return None
 
 
-def _extract_item(text: str, matched_keyword: str, lang: str):
+def _extract_brand(text: str):
+    text_lower = text.lower()
+    for canonical, info in PRODUCT_CATALOG.items():
+        for brand in info["brands"]:
+            if brand.lower() in text_lower:
+                return brand
+    return None
+
+
+def _strip_known_phrases(text: str, lang: str, matched_kw: str):
     keywords = LANGUAGE_KEYWORDS.get(lang, LANGUAGE_KEYWORDS["en"])
     cleaned = text.lower()
-
-    # strip the matched intent phrase
-    if matched_keyword:
-        cleaned = cleaned.replace(matched_keyword, " ")
-
-    # strip any other keyword phrases from any intent (in case of overlap)
+    if matched_kw:
+        cleaned = cleaned.replace(matched_kw, " ")
     for intent_words in keywords.values():
         if isinstance(intent_words, list):
             for kw in intent_words:
                 cleaned = cleaned.replace(kw, " ")
+    currency = r"(?:\$|₹|rs\.?|rupees?|dollars?)"
+    cleaned = re.sub(rf"(under|below|less than|over|above|more than)\s*{currency}?\s*\d+(\.\d+)?\s*{currency}?",
+                      " ", cleaned, flags=re.IGNORECASE)
+    return cleaned
 
-    # strip price filter phrase
-    cleaned = re.sub(r"(under|below|less than|over|above|more than)\s*\$?\d+(\.\d+)?", " ", cleaned, flags=re.IGNORECASE)
 
-    tokens = [t for t in re.split(r"\W+", cleaned) if t]
-    tokens = [t for t in tokens if t not in FILLER_WORDS]
-    item = " ".join(tokens).strip()
-    return item
+def _extract_item_text(text: str):
+    # Split on whitespace (not \W+): \W fragments Devanagari words because
+    # combining vowel signs (matras) aren't matched by \w, which previously
+    # broke "दूध" into separate characters. Whitespace splitting plus
+    # stripping edge punctuation is script-agnostic and keeps words intact.
+    tokens = [t.strip(".,!?;:'\"") for t in text.split()]
+    tokens = [t for t in tokens if t and t.lower() not in FILLER_WORDS]
+    return " ".join(tokens).strip()
 
 
 def parse_command(text: str, lang: str = "en") -> dict:
@@ -89,30 +163,48 @@ def parse_command(text: str, lang: str = "en") -> dict:
     Main entry point.
     Returns a dict:
       {
-        "intent": "add" | "remove" | "search",
-        "item": str,
+        "intent": "add" | "remove" | "search" | "update",
+        "item_text": str,          # cleaned free-form text (pre-resolution)
+        "resolved_item": str|None, # canonical catalog name, if matched
+        "matched": bool,
         "quantity": int,
-        "price_filter": {"op": "lt"/"gt", "value": float} | None,
-        "raw_text": str
+        "unit": str|None,
+        "price_filter": {...}|None,
+        "brand": str|None,
+        "is_pronoun_reference": bool,   # True for "make it three" style commands
+        "raw_text": str,
       }
     """
     raw = text.strip()
     intent, matched_kw = _detect_intent(raw, lang)
     price_filter = _extract_price_filter(raw)
+    brand = _extract_brand(raw)
 
-    # Strip the price-filter phrase BEFORE quantity extraction so its number
-    # (e.g. the "5" in "under $5") is never mistaken for an item quantity.
     text_no_price = re.sub(
-        r"(under|below|less than|over|above|more than)\s*\$?\d+(\.\d+)?",
+        r"(under|below|less than|over|above|more than)\s*(?:\$|₹|rs\.?|rupees?|dollars?)?\s*\d+(\.\d+)?\s*(?:\$|₹|rs\.?|rupees?|dollars?)?",
         " ", raw, flags=re.IGNORECASE,
     )
-    qty, text_no_qty = _extract_quantity(text_no_price)
-    item = _extract_item(text_no_qty, matched_kw, lang)
+    qty, unit, text_no_qty = _extract_quantity(text_no_price)
+    cleaned = _strip_known_phrases(text_no_qty, lang, matched_kw)
+    item_text = _extract_item_text(cleaned)
+
+    is_pronoun = (item_text.strip() == "") or (raw.lower().strip().endswith(" it")) or (" it " in f" {raw.lower()} ")
+    # Only treat as pronoun reference for update intent with empty/near-empty item text
+    is_pronoun_reference = intent == "update" and not item_text
+
+    resolved, matched = (None, False)
+    if item_text:
+        resolved, matched = resolve_item(item_text)
 
     return {
         "intent": intent,
-        "item": item if item else raw,
+        "item_text": item_text,
+        "resolved_item": resolved,
+        "matched": matched,
         "quantity": qty,
+        "unit": unit,
         "price_filter": price_filter,
+        "brand": brand,
+        "is_pronoun_reference": is_pronoun_reference,
         "raw_text": raw,
     }

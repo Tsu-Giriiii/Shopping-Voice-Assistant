@@ -6,6 +6,7 @@ const listEl = document.getElementById('shoppingList');
 const suggestionsEl = document.getElementById('suggestionsList');
 const langSelect = document.getElementById('langSelect');
 const clearBtn = document.getElementById('clearBtn');
+const searchResultsEl = document.getElementById('searchResults');
 
 const LANG_CODES = { en: 'en-US', es: 'es-ES', hi: 'hi-IN' };
 
@@ -75,23 +76,50 @@ async function sendCommand(text) {
 }
 
 function handleCommandResult(data) {
+  searchResultsEl.innerHTML = '';
+
   if (data.action === 'added') {
-    statusEl.textContent = `Added "${data.item.name}" (x${data.item.quantity}) to ${data.item.category}.`;
+    const unit = data.item.unit ? ` ${data.item.unit}` : '';
+    statusEl.textContent = `Added "${data.item.name}" (x${data.item.quantity}${unit}) to ${data.item.category}.`;
     if (data.substitute_suggestion) {
       const opts = data.substitute_suggestion.options.join(', ');
       statusEl.textContent += ` Tip: substitutes available — ${opts}.`;
     }
+  } else if (data.action === 'updated') {
+    const unit = data.item.unit ? ` ${data.item.unit}` : '';
+    statusEl.textContent = `Updated "${data.item.name}" to x${data.item.quantity}${unit}.`;
+  } else if (data.action === 'rejected') {
+    statusEl.textContent = data.message;
+  } else if (data.action === 'error') {
+    statusEl.textContent = data.message;
   } else if (data.action === 'removed') {
     statusEl.textContent = `Removed "${data.item_name}" from your list.`;
   } else if (data.action === 'not_found') {
     statusEl.textContent = `Couldn't find "${data.item_name}" on your list.`;
   } else if (data.action === 'search_results') {
-    statusEl.textContent = data.results.length
-      ? `Found ${data.results.length} matching item(s).`
-      : `No matches found for "${data.parsed.item}".`;
+    if (data.results.length) {
+      statusEl.textContent = `Found ${data.results.length} matching product(s):`;
+      renderSearchResults(data.results);
+    } else {
+      statusEl.textContent = `No matches found for "${data.parsed.item_text || data.parsed.raw_text}".`;
+    }
   } else if (data.error) {
     statusEl.textContent = data.error;
   }
+}
+
+function renderSearchResults(results) {
+  searchResultsEl.innerHTML = results.map(r => `
+    <div class="search-result-card" data-item="${r.name}">
+      <div class="sr-name">${r.name} <span class="sr-price">₹${r.price}/${r.unit}</span></div>
+      <div class="sr-brands">${r.brands.length ? r.brands.join(', ') : 'Generic'}</div>
+      <button class="sr-add-btn" data-item="${r.name}">+ Add to list</button>
+    </div>
+  `).join('');
+
+  document.querySelectorAll('.sr-add-btn').forEach(btn => {
+    btn.addEventListener('click', () => sendCommand(`add ${btn.dataset.item}`));
+  });
 }
 
 async function loadList() {
@@ -118,7 +146,7 @@ function renderList(items) {
       ${catItems.map(it => `
         <div class="item-row">
           <span class="item-name">${it.name}</span>
-          <span class="item-qty">x${it.quantity}</span>
+          <span class="item-qty">x${it.quantity}${it.unit ? ' ' + it.unit : ''}</span>
         </div>
       `).join('')}
     </div>
