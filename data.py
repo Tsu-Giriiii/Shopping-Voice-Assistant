@@ -1,20 +1,29 @@
 """
 Static knowledge base for the Voice Shopping Assistant.
 
-v3 changes:
-  1. Per-brand pricing. Every catalog entry now carries a `brands` dict of
-     {brand_name: price} instead of a single flat price + a plain brand
-     list. Generic produce (apples, onions, ...) that realistically has no
-     brand keeps an empty `brands` dict and relies on `base_price` instead.
-     `get_price(item, brand)` is the single place that resolves "what does
-     this actually cost", so callers never have to know which case applies.
-  2. The catalog has grown a lot (roughly 90 items across 13 categories)
-     so far more of what people actually say gets recognized instead of
-     being rejected as "not shoppable".
-  3. A new "list" intent ("what's on my list", "read my list", "show my
-     list", ...) so the assistant can read the current list back to you,
-     by voice command or by button -- see LANGUAGE_KEYWORDS below and the
-     /api/command handling of intent == "list" in app.py.
+v4 changes:
+  1. Unit-aware pricing. `UNIT_CONVERSION` maps recognized unit words to a
+     (measurement_category, factor_relative_to_that_category's_reference)
+     pair -- e.g. "ml" -> ("volume", 0.001) because 1 ml = 0.001 of a liter,
+     the reference unit for volume. `compute_price()` uses this to scale
+     the catalog's per-base-unit price by whatever fraction/multiple of
+     that base unit was actually requested, so "500 ml milk" correctly
+     costs half of "1 liter milk", "200 g apple" costs a fifth of "1 kg
+     apple", and "4 bananas" costs a third of "1 dozen bananas". Items
+     whose base unit isn't in the conversion table (packs, jars, bottles,
+     etc.) fall back to simple quantity * price, same as before -- you
+     can't meaningfully ask for "200g" of a pack of chips.
+  2. `infer_pricing_unit()` centralizes one small heuristic: if an item's
+     catalog base unit is "dozen" (bananas, eggs, ...) and the person
+     didn't say a unit at all, we price it as individual pieces rather
+     than silently assuming a full dozen -- "add 4 bananas" should cost
+     4 bananas, not 4 dozen.
+  3. Two new voice intents, "clear" ("clear my list", "empty my list", ...)
+     and "print" ("print my list", "download my list", ...), added to
+     LANGUAGE_KEYWORDS alongside the existing ones. "print" no longer
+     lives under "list" -- reading the list aloud and generating a PDF are
+     now different intents so the assistant doesn't talk over you when you
+     just wanted a PDF.
 
 Prices are illustrative demo data (INR) since no live pricing API is wired
 in -- documented in the README.
@@ -739,9 +748,11 @@ def get_brands(canonical_item_name: str):
 
 def get_price(canonical_item_name: str, brand: str = None):
     """
-    Resolve the price to charge for an item, optionally for a specific brand.
-    Falls back to base_price if no brand is given or the brand isn't in the
-    catalog for that item.
+    Resolve the *per catalog-unit* price for an item, optionally for a
+    specific brand (e.g. "what does 1 liter of Amul milk cost"). Falls back
+    to base_price if no brand is given or the brand isn't in the catalog
+    for that item. For the price of a specific quantity/unit combination
+    (e.g. "500 ml of milk"), use compute_price() instead.
     """
     entry = PRODUCT_CATALOG.get(canonical_item_name)
     if not entry:
@@ -749,6 +760,80 @@ def get_price(canonical_item_name: str, brand: str = None):
     if brand and brand in entry["brands"]:
         return entry["brands"][brand]
     return entry["base_price"]
+
+
+# --- Unit-aware pricing ------------------------------------------------------
+# Maps a recognized unit word to (measurement_category, factor) where
+# `factor` expresses that unit as a fraction/multiple of the *reference*
+# unit for its category (liter for volume, kg for weight, one piece for
+# count). E.g. "ml" is 0.001 of a liter; "dozen" is 12 pieces.
+UNIT_CONVERSION = {
+    # volume, reference = liter
+    "liter": ("volume", 1.0), "liters": ("volume", 1.0),
+    "litre": ("volume", 1.0), "litres": ("volume", 1.0),
+    "ml": ("volume", 0.001), "milliliter": ("volume", 0.001),
+    "milliliters": ("volume", 0.001), "millilitre": ("volume", 0.001),
+    "millilitres": ("volume", 0.001),
+    # weight, reference = kg
+    "kg": ("weight", 1.0), "kgs": ("weight", 1.0),
+    "kilogram": ("weight", 1.0), "kilograms": ("weight", 1.0),
+    "gram": ("weight", 0.001), "grams": ("weight", 0.001),
+    "g": ("weight", 0.001), "gm": ("weight", 0.001), "gms": ("weight", 0.001),
+    # count, reference = one piece
+    "dozen": ("count", 12.0), "dozens": ("count", 12.0),
+    "piece": ("count", 1.0), "pieces": ("count", 1.0),
+    "unit": ("count", 1.0), "units": ("count", 1.0),
+}
+
+
+def compute_price(canonical_item_name: str, brand, quantity, unit: str = None):
+    """
+    Resolve (unit_price, subtotal) for `quantity` of `unit` of an item.
+
+    unit_price is the plain per-catalog-unit price (same value get_price
+    would return) -- kept for display, e.g. "Rs 60/liter".
+
+    subtotal scales that price by how much of the catalog's base unit was
+    actually requested: if the requested unit and the item's catalog unit
+    both belong to the same measurable category (volume/weight/count),
+    subtotal = unit_price * quantity * (requested_unit_factor / catalog_unit_factor).
+    That's what makes "500 ml milk" cost half of "1 liter milk", "200 g
+    apple" a fifth of "1 kg apple", and "4 bananas" a third of "1 dozen
+    bananas". If the unit isn't recognized, isn't given, or belongs to a
+    different category than the catalog unit (e.g. someone said "kg" for a
+    "pack" item), we fall back to the simple quantity * price used
+    everywhere before this feature existed.
+    """
+    entry = PRODUCT_CATALOG.get(canonical_item_name)
+    if not entry or quantity is None:
+        return None, None
+
+    unit_price = entry["base_price"]
+    if brand and brand in entry["brands"]:
+        unit_price = entry["brands"][brand]
+
+    base_conv = UNIT_CONVERSION.get(entry["unit"])
+    if unit:
+        given_conv = UNIT_CONVERSION.get(unit.lower())
+        if given_conv and base_conv and given_conv[0] == base_conv[0]:
+            factor = given_conv[1] / base_conv[1]
+            return unit_price, round(unit_price * quantity * factor, 2)
+
+    return unit_price, round(unit_price * quantity, 2)
+
+
+def infer_pricing_unit(canonical_item_name: str, unit: str):
+    """
+    Small heuristic used only for price computation (never changes what's
+    displayed as the item's unit): if the catalog prices this item by the
+    dozen (bananas, eggs) and the person didn't say any unit at all, treat
+    the bare quantity as individual pieces rather than assuming full
+    dozens -- "add 4 bananas" should price 4 bananas, not 4 dozen.
+    """
+    entry = PRODUCT_CATALOG.get(canonical_item_name)
+    if entry and not unit and entry["unit"] == "dozen":
+        return "piece"
+    return unit
 
 
 # --- Substitutes ------------------------------------------------------------
@@ -794,8 +879,16 @@ LANGUAGE_KEYWORDS = {
         "search": ["find", "search", "look for", "show me"],
         "update": ["increase", "change", "update", "set", "make it", "actually"],
         "list": ["show my list", "what's on my list", "whats on my list",
-                 "read my list", "print my list", "show list", "read list",
+                 "read my list", "show list", "read list",
                  "what do i have", "my list"],
+        "clear": ["clear my list", "clear the list", "clear list",
+                  "empty my list", "empty the list", "empty list",
+                  "remove everything", "clear everything",
+                  "delete everything", "clear all", "start over"],
+        "print": ["print my list", "print the list", "print list",
+                  "download my list", "download the list", "download list",
+                  "export my list", "export list", "make a pdf",
+                  "pdf my list", "save as pdf", "download pdf"],
         "code": "en-US",
     },
     "es": {
@@ -805,6 +898,9 @@ LANGUAGE_KEYWORDS = {
         "update": ["cambia", "actualiza", "aumenta", "pon"],
         "list": ["muestra mi lista", "lee mi lista", "que hay en mi lista",
                  "mi lista"],
+        "clear": ["borra mi lista", "borra la lista", "vacía mi lista",
+                  "vacia mi lista", "limpia mi lista"],
+        "print": ["imprime mi lista", "descarga mi lista", "exporta mi lista"],
         "code": "es-ES",
     },
     "hi": {
@@ -813,6 +909,8 @@ LANGUAGE_KEYWORDS = {
         "search": ["ढूंढो", "खोजो"],
         "update": ["बदलो", "बढ़ाओ", "करदो"],
         "list": ["मेरी सूची दिखाओ", "मेरी लिस्ट दिखाओ", "सूची पढ़ो", "लिस्ट पढ़ो"],
+        "clear": ["मेरी सूची साफ करो", "लिस्ट साफ करो", "सूची खाली करो", "सब हटाओ"],
+        "print": ["मेरी सूची प्रिंट करो", "लिस्ट डाउनलोड करो", "सूची डाउनलोड करो"],
         "code": "hi-IN",
     },
 }

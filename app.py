@@ -5,17 +5,26 @@ Endpoints:
   GET  /                      -> serves the frontend
   GET  /api/list               -> current shopping list
   POST /api/command             -> body: {text, lang}. Parses a voice command
-                                    and executes it (add/remove/search/update).
+                                    and executes it (add/remove/search/update/
+                                    list/clear/print).
   GET  /api/suggestions        -> smart suggestions (history / seasonal / substitutes)
-  POST /api/list/clear         -> empties the list (utility for demos)
+  POST /api/list/clear         -> empties the list (button / "clear my list")
+  GET  /api/list/pdf           -> generates and downloads the list as a PDF
+                                    (button / "print my list")
 """
 import datetime
-from flask import Flask, request, jsonify, render_template
+import io
+
+from flask import Flask, request, jsonify, render_template, send_file
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas as pdf_canvas
 
 import storage
 from nlp import parse_command
 from data import (
     categorize, get_substitutes, get_price, get_brands,
+    compute_price, infer_pricing_unit,
     SEASONAL_ITEMS, LANGUAGE_KEYWORDS, PRODUCT_CATALOG,
 )
 
@@ -41,6 +50,84 @@ def get_list():
 def clear_list():
     storage.clear_list()
     return jsonify({"ok": True})
+
+
+@app.route("/api/list/pdf", methods=["GET"])
+def list_pdf():
+    """Renders the current list as a simple, categorized PDF and returns it
+    as a file download. Used by both the "Download PDF" button and the
+    "print my list" / "download my list" voice command."""
+    items = storage.get_list()
+    buf = io.BytesIO()
+    c = pdf_canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+    margin = 20 * mm
+    y = height - margin
+
+    def new_page():
+        nonlocal y
+        c.showPage()
+        y = height - margin
+
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(margin, y, "Shopping List")
+    y -= 8 * mm
+    c.setFont("Helvetica", 9)
+    c.drawString(margin, y, datetime.datetime.now().strftime("%d %b %Y, %I:%M %p"))
+    y -= 12 * mm
+    c.setLineWidth(0.5)
+    c.line(margin, y, width - margin, y)
+    y -= 10 * mm
+
+    if not items:
+        c.setFont("Helvetica", 11)
+        c.drawString(margin, y, "Your shopping list is empty.")
+    else:
+        groups = {}
+        for it in items:
+            groups.setdefault(it["category"], []).append(it)
+
+        grand_total = 0
+        for category in sorted(groups):
+            cat_items = groups[category]
+            if y < margin + 20 * mm:
+                new_page()
+            c.setFont("Helvetica-Bold", 13)
+            c.drawString(margin, y, category)
+            y -= 7 * mm
+
+            c.setFont("Helvetica", 10.5)
+            for it in cat_items:
+                if y < margin + 15 * mm:
+                    new_page()
+                unit = f" {it['unit']}" if it.get("unit") else ""
+                brand = f" ({it['brand']})" if it.get("brand") else ""
+                qty = it["quantity"]
+                qty_str = str(int(qty)) if float(qty).is_integer() else str(qty)
+                line = f"-  {it['name'].title()}{brand}   x{qty_str}{unit}"
+                c.drawString(margin + 4 * mm, y, line)
+                if it.get("subtotal") is not None:
+                    price_str = f"Rs. {it['subtotal']:.2f}"
+                    c.drawRightString(width - margin, y, price_str)
+                    grand_total += it["subtotal"]
+                y -= 6 * mm
+            y -= 5 * mm
+
+        if y < margin + 15 * mm:
+            new_page()
+        c.setLineWidth(0.5)
+        c.line(margin, y, width - margin, y)
+        y -= 8 * mm
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(margin, y, "Estimated Total")
+        c.drawRightString(width - margin, y, f"Rs. {grand_total:.2f}")
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+
+    filename = f"shopping_list_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+    return send_file(buf, mimetype="application/pdf", as_attachment=True, download_name=filename)
 
 
 @app.route("/api/command", methods=["POST"])
@@ -69,8 +156,17 @@ def command():
         name = parsed["resolved_item"]
         category = categorize(name)
         brand = parsed["brand"]
-        price = get_price(name, brand)
-        item = storage.add_item(name, category, parsed["quantity"], parsed["unit"], brand, price)
+
+        # Unit-aware pricing: scale the per-catalog-unit price by whatever
+        # fraction/multiple of that unit was actually requested (e.g. 500 ml
+        # of a liter-priced item is half price). infer_pricing_unit() only
+        # kicks in when no unit was said at all, and only for dozen-priced
+        # items (bananas, eggs), so a bare "add 4 bananas" prices 4 pieces
+        # instead of silently assuming 4 dozen.
+        pricing_unit = infer_pricing_unit(name, parsed["unit"])
+        unit_price, subtotal = compute_price(name, brand, parsed["quantity"], pricing_unit)
+
+        item = storage.add_item(name, category, parsed["quantity"], parsed["unit"], brand, unit_price, subtotal)
         response["action"] = "added"
         response["item"] = item
         subs = get_substitutes(name)
@@ -169,6 +265,19 @@ def command():
             if total:
                 message += f" Estimated total: ₹{round(total, 2)}."
             response["message"] = message
+
+    # --- CLEAR (wipe the whole list) ---------------------------------------
+    elif intent == "clear":
+        had_items = bool(storage.get_list())
+        storage.clear_list()
+        response["action"] = "cleared"
+        response["message"] = "Your shopping list has been cleared." if had_items else "Your list was already empty."
+
+    # --- PRINT (generate a downloadable PDF) --------------------------------
+    elif intent == "print":
+        current = storage.get_list()
+        response["action"] = "print_ready"
+        response["message"] = "Your list is empty, nothing to print." if not current else "Preparing your PDF…"
 
     return jsonify(response)
 

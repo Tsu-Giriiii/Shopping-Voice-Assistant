@@ -1,6 +1,20 @@
 """
 Rule-based NLP for parsing free-form voice-transcribed shopping commands.
 
+v3 changes:
+  - Fractional / decimal quantities: "half a liter", "quarter kg", "0.5 kg"
+    now all parse to a numeric (possibly non-integer) quantity, instead of
+    only whole numbers / whole number-words. Combined with the unit
+    conversion in data.py, this is what lets someone ask for "500 ml milk"
+    or "200 g apple" instead of always getting a full liter/kg.
+  - Unit vocabulary expanded: ml, gm/gms/kgs abbreviations, and dozen(s) are
+    now all recognized units, not just liter/kg/piece.
+  - Two new intents: "clear" (wipes the whole list) and "print" (generates
+    a downloadable PDF). Both are checked before the more generic "list"
+    intent so phrases like "clear my list" or "print my list" -- which
+    contain the word "list" -- aren't misclassified as a request to read
+    the list aloud.
+
 v2 changes:
   - Item names are now resolved against the PRODUCT_CATALOG (exact synonym
     match, then fuzzy match via difflib). Anything that doesn't resolve is
@@ -29,15 +43,28 @@ WORD_NUMBERS = {
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
 }
 
+# Checked before WORD_NUMBERS so "half a kg" resolves to 0.5, not 1 (which
+# is what "a" alone would give).
+FRACTION_WORDS = {
+    "half": 0.5, "quarter": 0.25,
+}
+
 FILLER_WORDS = {
     "please", "to", "my", "list", "the", "some", "of", "on", "for", "me",
+    "a", "an",
     "bottles", "bottle", "cans", "can", "bags", "bag", "boxes", "box",
     "from", "under", "over", "below", "above", "less", "than", "more",
     "dollars", "dollar", "rupees", "rupee", "rs", "actually", "it",
 }
 
-UNIT_WORDS = {"liter", "liters", "litre", "litres", "kg", "kilogram",
-              "kilograms", "gram", "grams", "g", "piece", "pieces", "unit", "units"}
+UNIT_WORDS = {
+    "liter", "liters", "litre", "litres",
+    "ml", "milliliter", "milliliters", "millilitre", "millilitres",
+    "kg", "kgs", "kilogram", "kilograms",
+    "gram", "grams", "g", "gm", "gms",
+    "piece", "pieces", "unit", "units",
+    "dozen", "dozens",
+}
 
 ALL_SYNONYMS = list(SYNONYM_LOOKUP.keys())
 
@@ -81,10 +108,13 @@ def resolve_item(raw_text: str):
 def _detect_intent(text: str, lang: str):
     keywords = LANGUAGE_KEYWORDS.get(lang, LANGUAGE_KEYWORDS["en"])
     text_lower = text.lower()
-    # "list" is checked early since its trigger phrases ("show my list",
-    # "read my list", ...) are specific multi-word phrases that should win
-    # over more generic single-word intents.
-    for intent in ("remove", "list", "search", "update", "add"):
+    # "clear" and "print" are checked before "list" since phrases like
+    # "clear my list" / "print my list" contain the word "list" and would
+    # otherwise get misread as a request to read the list aloud. "list" is
+    # itself checked before the other generic intents for the same reason
+    # (its trigger phrases are specific multi-word phrases that should win
+    # over shorter coincidental matches).
+    for intent in ("clear", "print", "remove", "list", "search", "update", "add"):
         # Prefer longer/more specific trigger phrases first so e.g.
         # "show my list" (list) doesn't get shadowed by a shorter
         # coincidental match.
@@ -95,19 +125,28 @@ def _detect_intent(text: str, lang: str):
 
 
 def _extract_quantity(text: str):
-    """Returns (quantity:int, unit:str|None, text_without_quantity:str)"""
-    m = re.search(r"\b(\d+)\b", text)
+    """Returns (quantity:int|float, unit:str|None, text_without_quantity:str)"""
+    m = re.search(r"\b(\d+(?:\.\d+)?)\b", text)
     if m:
-        qty = int(m.group(1))
+        qty = float(m.group(1))
+        if qty.is_integer():
+            qty = int(qty)
         rest = text[:m.start()] + text[m.end():]
     else:
         qty, rest = None, text
-        for word, val in WORD_NUMBERS.items():
+        for word, val in FRACTION_WORDS.items():
             wm = re.search(rf"\b{word}\b", text, re.IGNORECASE)
             if wm:
                 qty = val
                 rest = text[:wm.start()] + text[wm.end():]
                 break
+        if qty is None:
+            for word, val in WORD_NUMBERS.items():
+                wm = re.search(rf"\b{word}\b", text, re.IGNORECASE)
+                if wm:
+                    qty = val
+                    rest = text[:wm.start()] + text[wm.end():]
+                    break
 
     unit = None
     um = re.search(r"\b(" + "|".join(UNIT_WORDS) + r")\b", rest, re.IGNORECASE)
@@ -174,11 +213,11 @@ def parse_command(text: str, lang: str = "en") -> dict:
     Main entry point.
     Returns a dict:
       {
-        "intent": "add" | "remove" | "search" | "update" | "list",
+        "intent": "add" | "remove" | "search" | "update" | "list" | "clear" | "print",
         "item_text": str,          # cleaned free-form text (pre-resolution)
         "resolved_item": str|None, # canonical catalog name, if matched
         "matched": bool,
-        "quantity": int,
+        "quantity": int|float,
         "unit": str|None,
         "price_filter": {...}|None,
         "brand": str|None,

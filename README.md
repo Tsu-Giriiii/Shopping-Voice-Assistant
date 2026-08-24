@@ -1,36 +1,49 @@
 # 🛒 Voice Command Shopping Assistant
 
-A voice-controlled shopping list manager with smart, rule-based suggestions.
-Built with a Python/Flask backend and a vanilla JS frontend using the
-browser's native Web Speech API for speech-to-text (no paid APIs, no API
-keys required).
+A voice-controlled shopping list manager with smart, rule-based suggestions,
+unit-aware pricing, and one-tap PDF export. Built with a Python/Flask
+backend and a vanilla JS frontend using the browser's native Web Speech API
+for speech-to-text (no paid APIs, no API keys required).
 
 ## Features
 
-- **Voice input** — tap the mic, speak naturally ("Add milk", "I need 2
-  apples", "I want to buy bananas"). All phrasings map to the same intent.
+- **Voice input** — tap the mic, speak naturally ("Add milk", "I need half
+  a liter of milk", "Add 4 bananas"). All phrasings map to the same intent.
 - **Multilingual** — English, Spanish, and Hindi voice commands (switch with
   the dropdown). Easily extendable — see `data.py`.
+- **Unit- and fraction-aware pricing** — say it however you actually buy it:
+  "500 ml milk", "half a kg of apples", "200 grams of paneer", "4 bananas",
+  "half a dozen eggs". Prices scale to match — half a liter of ₹60/liter
+  milk costs ₹30, 4 bananas cost a third of a dozen, and so on. See
+  [How unit-aware pricing works](#how-unit-aware-pricing-works) below.
 - **Smart suggestions** — "running low" reminders based on purchase
   frequency, and seasonal-produce suggestions based on the current month.
 - **Substitute suggestions** — offered automatically when you add an item
   that has known alternatives (e.g. milk → almond/soy/oat milk).
-- **List management** — add, remove, auto-categorize (Dairy, Produce,
-  Bakery, Snacks, etc.), and quantities ("Add 2 bottles of water").
+- **List management** — add, remove, update quantities, auto-categorize
+  (Dairy, Produce, Bakery, Snacks, etc.).
 - **Voice search** — "Find me organic apples", "Find toothpaste under $5".
-- **Minimal, mobile-first UI** with live transcript and loading states.
+- **Read my list** — "What's on my list?" / "Read my list" / the 🔊 button
+  reads the list back to you out loud.
+- **Download as PDF** — "Print my list" / "Download my list" / the 🖨️
+  button generates a categorized PDF (with prices and an estimated total)
+  and downloads it straight to your device.
+- **Clear my list** — "Clear my list" / "Empty my list" / the Clear all
+  button wipes the list in one go.
+- **Dark, low-glare UI** — mobile-first, easy on the eyes for evening use.
 
 ## Project structure
 
 ```
 app.py          Flask app & REST API
 nlp.py          Rule-based command parser (intent + entity extraction)
-data.py         Categories, substitutes, seasonal items, language keywords
+data.py         Catalog, unit conversion/pricing, substitutes, seasonal items, language keywords
 storage.py      Tiny JSON-file persistence layer
 templates/      index.html
 static/         app.js (Web Speech API + UI logic), style.css
 requirements.txt
 Procfile        For Render/Railway/Heroku-style deployment
+instructions.md Voice command cheat-sheet and setup walkthrough
 ```
 
 ## Run locally
@@ -70,27 +83,50 @@ git remote add origin https://github.com/<your-username>/<repo-name>.git
 git push -u origin main
 ```
 
-## Approach (≤200 words)
+## How unit-aware pricing works
 
-I built a lightweight, fully offline voice shopping assistant to keep the
-project reliable and free of paid dependencies. Speech-to-text runs entirely
-in the browser via the Web Speech API, so there's zero latency and zero API
-keys. The transcribed text is sent to a Flask backend, where a rule-based
-NLP module (`nlp.py`) detects intent (add/remove/search) via keyword
-matching, extracts quantities (digits and number-words), strips price
-filters ("under $5"), and isolates the item name — all with regex, no ML
-model needed, which keeps it fast and debuggable within the time budget.
+Every catalog item has one "base unit" it's priced in (milk is priced per
+liter, apples per kg, bananas/eggs per dozen, chips per pack, and so on).
+`data.py`'s `UNIT_CONVERSION` table records how common spoken units relate
+to that base unit — e.g. `ml` is 0.001 of a liter, `g` is 0.001 of a kg,
+a single banana is 1/12 of a dozen.
 
-Items are auto-categorized and persisted in a small JSON store that also
-tracks purchase frequency, which powers "running low" suggestions;
-seasonal suggestions come from a static month-indexed lookup, and
-substitutes are suggested whenever a known-substitutable item is added.
-Multilingual support is handled by mapping each language's intent keywords
-to the same canonical pipeline, while the Web Speech API does the actual
-transcription in that language.
+When you add an item, `compute_price()` looks at the quantity + unit you
+actually said, converts it into a fraction/multiple of the item's base
+unit, and scales the price accordingly:
 
-The frontend is a single mobile-first page: tap-to-speak, live transcript,
-categorized list view, and tappable suggestion chips.
+| You say                | Priced as                | Subtotal (at ₹60/liter milk) |
+|-------------------------|--------------------------|-------------------------------|
+| "1 liter of milk"       | 1.0 liter                 | ₹60                            |
+| "500 ml of milk"        | 0.5 liter                 | ₹30                            |
+| "half a liter of milk"  | 0.5 liter                 | ₹30                            |
+| "200 g of apple" (₹180/kg) | 0.2 kg                 | ₹36                            |
+| "4 bananas" (₹50/dozen)  | 4/12 dozen                | ₹16.67                         |
+| "a dozen eggs" (₹75/dozen)| 1 dozen                  | ₹75                            |
+| "half a dozen eggs"      | 0.5 dozen                 | ₹37.5                          |
+
+If no unit is recognized for an item, or the item's base unit isn't a
+convertible measure (e.g. a "pack" of chips), pricing falls back to the
+original behavior: quantity × price. You never have to buy a full kg/liter
+of something just because that's how the catalog prices it.
+
+## v3 update: unit-aware pricing, PDF export, clear command, dark UI
+
+- **Fractional/alternate units** — "500 ml", "half a liter", "200 g",
+  "quarter kg", "4 bananas", "half a dozen eggs" now all parse to the right
+  quantity and price (see the table above). Quantities can be non-integer.
+- **PDF export** — "Print my list" / "Download my list" or the 🖨️ button
+  generates a categorized PDF with per-item prices and an estimated total,
+  and downloads it via `GET /api/list/pdf` (uses `reportlab`).
+- **Clear-list voice command** — "Clear my list" / "Empty my list" now
+  works by voice, not just the button, and gives you a spoken/status
+  confirmation either way.
+- **Read-aloud is now precise** — only "What's on my list?" / "Read my
+  list" / the 🔊 button trigger text-to-speech. "Print my list" is now its
+  own intent, so asking for a PDF no longer also reads the list aloud.
+- **Dark theme** — the UI was rebuilt around a low-glare dark palette
+  (soft sage-green accents, warm off-white text) instead of the previous
+  bright-white theme.
 
 ## v2 update: product catalog + safety, quantity updates, real search
 
@@ -120,11 +156,20 @@ categorized list view, and tappable suggestion chips.
 
 - NLP is still rule-based + catalog-matching rather than a trained model —
   this was a deliberate trade-off: it's free, has zero added dependencies
-  (fuzzy matching uses Python's stdlib `difflib`), and gives a hard safety
-  guarantee (closed vocabulary) that a general-purpose classifier or LLM
-  call would need extra guardrails to replicate. The trade-off is coverage:
-  novel phrasings or items entirely outside the ~45-item catalog won't
-  resolve. Extending the catalog in `data.py` is the main lever for growth.
+  beyond `reportlab` for PDF export, and gives a hard safety guarantee
+  (closed vocabulary) that a general-purpose classifier or LLM call would
+  need extra guardrails to replicate. The trade-off is coverage: novel
+  phrasings or items entirely outside the ~90-item catalog won't resolve.
+  Extending the catalog in `data.py` is the main lever for growth.
+- Unit conversion only covers volume (liter/ml), weight (kg/g), and count
+  (dozen/piece) — items priced in packs, jars, bottles, tubes, etc. don't
+  have a smaller/larger fractional unit to convert to, so "200g of chips"
+  just falls back to quantity × price rather than being rejected.
+- When the same item+brand is added twice with different units (e.g.
+  "500 ml milk" then later "1 liter milk"), quantities are summed as raw
+  numbers and re-priced using whichever unit is already on the list row —
+  fine for the common case of repeating the same unit, but not a full
+  unit-normalizing merge.
 - Multilingual coverage is EN/ES/HI, both for intent trigger words and for
   item-name synonyms; more languages/items can be added by extending
   `LANGUAGE_KEYWORDS` and `PRODUCT_CATALOG` in `data.py`.

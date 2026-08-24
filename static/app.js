@@ -6,6 +6,7 @@ const listEl = document.getElementById('shoppingList');
 const suggestionsEl = document.getElementById('suggestionsList');
 const langSelect = document.getElementById('langSelect');
 const clearBtn = document.getElementById('clearBtn');
+const printListBtn = document.getElementById('printListBtn');
 const searchResultsEl = document.getElementById('searchResults');
 const readListBtn = document.getElementById('readListBtn');
 
@@ -50,9 +51,13 @@ micBtn.addEventListener('click', () => {
   recognition.start();
 });
 
+// Direct "Clear all" button -- same end result as saying "clear my list",
+// just skipped straight to the API instead of round-tripping through NLP.
 clearBtn.addEventListener('click', async () => {
   await fetch('/api/list/clear', { method: 'POST' });
+  statusEl.textContent = 'Your shopping list has been cleared.';
   loadList();
+  loadSuggestions();
 });
 
 // "Read my list" button -- does the exact same thing the "show my list" /
@@ -62,12 +67,22 @@ readListBtn.addEventListener('click', () => {
   sendCommand('read my list');
 });
 
+// "Download PDF" button -- does the exact same thing the "print my list" /
+// "download my list" voice command does.
+printListBtn.addEventListener('click', () => {
+  sendCommand('print my list');
+});
+
 function speak(text) {
   if (!('speechSynthesis' in window)) return;
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
   utter.lang = LANG_CODES[langSelect.value] || 'en-US';
   window.speechSynthesis.speak(utter);
+}
+
+function downloadListPdf() {
+  window.location.href = '/api/list/pdf';
 }
 
 async function sendCommand(text) {
@@ -97,18 +112,28 @@ function handleCommandResult(data) {
   if (data.action === 'added') {
     const unit = data.item.unit ? ` ${data.item.unit}` : '';
     const brand = data.item.brand ? ` ${data.item.brand}` : '';
-    const price = data.item.price != null ? ` — ₹${data.item.price}/${data.item.unit || 'unit'}` : '';
+    const price = data.item.subtotal != null ? ` — ₹${data.item.subtotal}` : '';
     statusEl.textContent = `Added "${data.item.name}"${brand} (x${data.item.quantity}${unit}) to ${data.item.category}.${price}`;
     if (data.substitute_suggestion) {
       const opts = data.substitute_suggestion.options.join(', ');
       statusEl.textContent += ` Tip: substitutes available — ${opts}.`;
     }
   } else if (data.action === 'list_result') {
+    // Only "show/read/what's on my list" (this action) speaks aloud --
+    // "print my list" resolves to the separate print_ready action below
+    // and never triggers text-to-speech.
     statusEl.textContent = data.message;
     speak(data.message);
   } else if (data.action === 'updated') {
     const unit = data.item.unit ? ` ${data.item.unit}` : '';
     statusEl.textContent = `Updated "${data.item.name}" to x${data.item.quantity}${unit}.`;
+  } else if (data.action === 'cleared') {
+    statusEl.textContent = data.message;
+  } else if (data.action === 'print_ready') {
+    statusEl.textContent = data.message;
+    if (data.parsed && data.parsed.intent === 'print') {
+      downloadListPdf();
+    }
   } else if (data.action === 'rejected') {
     statusEl.textContent = data.message;
   } else if (data.action === 'error') {
@@ -169,6 +194,10 @@ async function loadList() {
   renderList(data.list);
 }
 
+function formatQty(q) {
+  return Number.isInteger(q) ? String(q) : String(q);
+}
+
 function renderList(items) {
   if (!items.length) {
     listEl.innerHTML = '<div class="empty-state">Your list is empty. Try saying "Add milk".</div>';
@@ -188,7 +217,7 @@ function renderList(items) {
         <div class="item-row">
           <span class="item-name">${it.name}${it.brand ? ` <span class="item-brand">(${it.brand})</span>` : ''}</span>
           <span class="item-qty">
-            x${it.quantity}${it.unit ? ' ' + it.unit : ''}
+            x${formatQty(it.quantity)}${it.unit ? ' ' + it.unit : ''}
             ${it.subtotal != null ? `<span class="item-price">₹${it.subtotal}</span>` : ''}
           </span>
         </div>
